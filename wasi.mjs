@@ -64,10 +64,11 @@ class Wasi {
 
 	constructor(config, singleThreadMemory) {
 		config = Object.assign({}, config);
+		let needsInit = !!config.initializeMemory;
+		delete config.initializeMemory;
 		this.#config = config;
 		this.#memory = config.memory || singleThreadMemory;
 
-		let needsInit = false;
 		if (!this.#memory) {
 			needsInit = true;
 			this.#memory = new WebAssembly.Memory(config.memorySpec

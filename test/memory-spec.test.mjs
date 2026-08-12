@@ -25,3 +25,20 @@ test('fresh memory honours the supplied memory specification', async () => {
 		else globalThis.crossOriginIsolated = previousIsolation;
 	}
 });
+
+test('an explicitly fresh supplied memory initializes the WASI runtime', async () => {
+	const bytes = await readFile(new URL('../wasi.wasm', import.meta.url));
+	const module = await WebAssembly.compile(bytes);
+	const memory = new WebAssembly.Memory({initial: 8, maximum: 8, shared: true});
+	const wasi = await startWasi({
+		module,
+		seedString: 'test',
+		memory,
+		memorySpec: {initial: 8, maximum: 8, shared: true},
+		initializeMemory: true,
+	});
+
+	wasi.loadFiles({'/probe.txt': new TextEncoder().encode('ok')});
+	assert.equal(wasi.initObj().memory, memory);
+	assert.equal('initializeMemory' in wasi.initObj(), false);
+});
