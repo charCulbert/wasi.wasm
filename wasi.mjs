@@ -294,7 +294,7 @@ export async function getWasi(initObj) {
 	// Contexts which have `fetch()` almost certainly have `crypto`, but use a fallback anyway
 	let seed = "seed" + Math.random();
 	if (typeof crypto === 'object') {
-		seed = Array.from(crypto.getRandomValues(new BigUint64Array(4))).join(',');
+		seed = Array.from(crypto.getRandomValues(new Uint32Array(8))).join(',');
 	}
 	return {module: await wasiModulePromise, seedString: seed};
 }
