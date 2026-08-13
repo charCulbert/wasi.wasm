@@ -203,6 +203,12 @@ class Wasi {
 	async copyForRebinding() {
 		return new Wasi(this.#config, this.#memory).ready;
 	}
+
+	async copyForIsolatedRebinding() {
+		let config = Object.assign({}, this.#config, {initializeMemory: true});
+		delete config.memory;
+		return new Wasi(config).ready;
+	}
 }
 
 // SHA256 used for pseudo-random values if `crypto` isn't available

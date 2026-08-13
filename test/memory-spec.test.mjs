@@ -63,3 +63,26 @@ test('an oversized VFS resource fails before the unbound-memory error path', asy
 			return true;
 		});
 });
+
+test('an isolated rebinding owns a fresh initialized VFS memory', async () => {
+	const previousIsolation = globalThis.crossOriginIsolated;
+	globalThis.crossOriginIsolated = true;
+
+	try {
+		const bytes = await readFile(new URL('../wasi.wasm', import.meta.url));
+		const module = await WebAssembly.compile(bytes);
+		const root = await startWasi({
+			module,
+			seedString: 'test',
+			memorySpec: {initial: 8, maximum: 32, shared: true},
+		});
+		const isolated = await root.copyForIsolatedRebinding();
+
+		assert.notEqual(isolated.initObj().memory, root.initObj().memory);
+		root.loadFiles({'/same.txt': new TextEncoder().encode('root')});
+		isolated.loadFiles({'/same.txt': new TextEncoder().encode('isolated')});
+	} finally {
+		if (previousIsolation === undefined) delete globalThis.crossOriginIsolated;
+		else globalThis.crossOriginIsolated = previousIsolation;
+	}
+});
