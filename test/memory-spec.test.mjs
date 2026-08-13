@@ -42,3 +42,24 @@ test('an explicitly fresh supplied memory initializes the WASI runtime', async (
 	assert.equal(wasi.initObj().memory, memory);
 	assert.equal('initializeMemory' in wasi.initObj(), false);
 });
+
+test('an oversized VFS resource fails before the unbound-memory error path', async () => {
+	const bytes = await readFile(new URL('../wasi.wasm', import.meta.url));
+	const module = await WebAssembly.compile(bytes);
+	const memory = new WebAssembly.Memory({initial: 8, maximum: 8, shared: true});
+	const wasi = await startWasi({
+		module,
+		seedString: 'test',
+		memory,
+		memorySpec: {initial: 8, maximum: 8, shared: true},
+		initializeMemory: true,
+	});
+
+	assert.throws(() => wasi.loadFiles({'/large.bin': new Uint8Array(1024*1024)}),
+		error => {
+			assert.equal(error.name, 'RangeError');
+			assert.match(error.message, /WASI VFS could not load \/large\.bin/);
+			assert.doesNotMatch(error.message, /undefined|otherModuleMemory/);
+			return true;
+		});
+});

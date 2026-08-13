@@ -14,6 +14,18 @@ function fillWasiFromInstance(instance, wasiImports) {
 	}
 }
 
+const wasmPageBytes = 65536;
+
+function vfsCapacityError(path, byteLength, maximumPages, cause) {
+	let limit = Number.isInteger(maximumPages)
+		? `${maximumPages*wasmPageBytes} byte memory ceiling`
+		: "available WASI memory";
+	let error = new RangeError(
+		`WASI VFS could not load ${path} (${byteLength} bytes) within the ${limit}`);
+	if (cause) error.cause = cause;
+	return error;
+}
+
 // Similar to above, but with an extra layer of indirection so we can do it before it's instantiated
 function fillWasiFromModuleExports(module, wasiImports) {
 	let instance = {exports:{
@@ -64,10 +76,11 @@ class Wasi {
 
 	constructor(config, singleThreadMemory) {
 		config = Object.assign({}, config);
+		let needsInit = !!config.initializeMemory;
+		delete config.initializeMemory;
 		this.#config = config;
 		this.#memory = config.memory || singleThreadMemory;
 
-		let needsInit = false;
 		if (!this.#memory) {
 			needsInit = true;
 			this.#memory = new WebAssembly.Memory(config.memorySpec
@@ -161,16 +174,28 @@ class Wasi {
 		for (let key in fileMap) {
 			let buffer = fileMap[key];
 			if (ArrayBuffer.isView(buffer)) buffer = buffer.buffer;
-
-			let ptr = this.#api.vfs_setPath(key.length);
-			let strBuffer = new Uint8Array(this.#memory.buffer, ptr);
-			for (let i = 0; i < key.length; ++i) {
-				strBuffer[i] = key.charCodeAt(i);
+			let maximumPages = this.#config.memorySpec?.maximum;
+			let currentPages = this.#memory.buffer.byteLength/wasmPageBytes;
+			let additionalPages = Math.max(0,
+				Math.ceil(buffer.byteLength/wasmPageBytes) - 1);
+			if (Number.isInteger(maximumPages)
+				&& currentPages + additionalPages > maximumPages) {
+				throw vfsCapacityError(key, buffer.byteLength, maximumPages);
 			}
-			ptr = this.#api.vfs_createFile(buffer.byteLength);
-			if (!ptr) throw Error("invalid path");
-			let fileBuffer = new Uint8Array(this.#memory.buffer, ptr);
-			fileBuffer.set(new Uint8Array(buffer));
+
+			try {
+				let ptr = this.#api.vfs_setPath(key.length);
+				let strBuffer = new Uint8Array(this.#memory.buffer, ptr, key.length);
+				for (let i = 0; i < key.length; ++i) {
+					strBuffer[i] = key.charCodeAt(i);
+				}
+				ptr = this.#api.vfs_createFile(buffer.byteLength);
+				if (!ptr) throw Error("invalid path");
+				let fileBuffer = new Uint8Array(this.#memory.buffer, ptr, buffer.byteLength);
+				fileBuffer.set(new Uint8Array(buffer));
+			} catch (error) {
+				throw vfsCapacityError(key, buffer.byteLength, maximumPages, error);
+			}
 		}
 	}
 	
@@ -291,7 +316,7 @@ export async function getWasi(initObj) {
 	// Contexts which have `fetch()` almost certainly have `crypto`, but use a fallback anyway
 	let seed = "seed" + Math.random();
 	if (typeof crypto === 'object') {
-		seed = Array.from(crypto.getRandomValues(new BigUint64Array(4))).join(',');
+		seed = Array.from(crypto.getRandomValues(new Uint32Array(8))).join(',');
 	}
 	return {module: await wasiModulePromise, seedString: seed};
 }
