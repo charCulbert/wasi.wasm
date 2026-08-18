@@ -12,7 +12,7 @@ The `wasi.wasm` module *also* has a couple of WASI-P1 imports itself - but it sh
 
 ## JS loader
 
-There's an ES6 module `wasi.mjs` (or `wasi-bundled.mjs` which includes the WASM inline), with the exports `getWasi()` (which compiles the module and `Promise`-resolves to an init object), and `startWasi(optionalInitObj)`.
+There's an ES6 module `wasi.mjs` (or `wasi-bundled.mjs` which includes the WASM inline), with the exports `getWasi()` (which compiles the module and `Promise`-resolves to an init object), `startWasi(optionalInitObj)`, and `startWasiSync(initObj)`. The synchronous form requires an init object containing a compiled module.
 
 The Wasi object obtained with `startWasi()` provides a `.importObj` property, which can be used to supply the imports for one other module.  You must bind to that module's memory using `bindToOtherMemory()` when it's available.
 
@@ -59,4 +59,4 @@ cmake . -B cmake-build -DCMAKE_TOOLCHAIN_FILE=$(WASI_SDK)/share/cmake/wasi-sdk-p
 cmake --build cmake-build --target wasi --config Release
 ```
 
-To update the bundled version, run `node make-bundled.js`.
+To update the bundled version, run `node make-bundled.cjs` from the `dev` directory.

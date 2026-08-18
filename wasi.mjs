@@ -74,7 +74,7 @@ class Wasi {
 	
 	importObj = {};
 
-	constructor(config, singleThreadMemory) {
+	constructor(config, singleThreadMemory, synchronous = false) {
 		config = Object.assign({}, config);
 		let needsInit = !!config.initializeMemory;
 		delete config.initializeMemory;
@@ -149,14 +149,17 @@ class Wasi {
 		// Yes, we recursively pass its own WASI implementation back in, indirectly - it should ever actually *use* these though
 		let setWasiInstance = fillWasiFromModuleExports(config.module, wasiImplImports);
 
-		this.ready = (async _ => {
-			let instance = await WebAssembly.instantiate(this.#config.module, wasiImplImports);
+		let finish = instance => {
 			if (needsInit) instance.exports._initialize();
 			setWasiInstance(instance);
 			fillWasiFromInstance(instance, this.importObj);
 			this.#api = instance.exports;
 			return this;
-		})();
+		};
+		this.ready = synchronous
+			? finish(new WebAssembly.Instance(this.#config.module, wasiImplImports))
+			: (async _ => finish(
+				await WebAssembly.instantiate(this.#config.module, wasiImplImports)))();
 	}
 	
 	initObj() {
@@ -204,10 +207,20 @@ class Wasi {
 		return new Wasi(this.#config, this.#memory).ready;
 	}
 
+	copyForRebindingSync() {
+		return new Wasi(this.#config, this.#memory, true).ready;
+	}
+
 	async copyForIsolatedRebinding() {
 		let config = Object.assign({}, this.#config, {initializeMemory: true});
 		delete config.memory;
 		return new Wasi(config).ready;
+	}
+
+	copyForIsolatedRebindingSync() {
+		let config = Object.assign({}, this.#config, {initializeMemory: true});
+		delete config.memory;
+		return new Wasi(config, undefined, true).ready;
 	}
 }
 
@@ -302,6 +315,11 @@ function sha256(ascii) {
 export async function startWasi(initObj) {
 	if (!initObj?.module) initObj = await getWasi(initObj);
 	return new Wasi(initObj).ready;
+}
+
+export function startWasiSync(initObj) {
+	if (!initObj?.module) throw Error("Synchronous WASI startup requires a compiled module");
+	return new Wasi(initObj, undefined, true).ready;
 }
 
 let wasiModulePromise;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 
-import {startWasi} from '../wasi.mjs';
+import {startWasi, startWasiSync} from '../wasi.mjs';
 
 test('fresh memory honours the supplied memory specification', async () => {
 	const previousIsolation = globalThis.crossOriginIsolated;
@@ -81,6 +81,31 @@ test('an isolated rebinding owns a fresh initialized VFS memory', async () => {
 		assert.notEqual(isolated.initObj().memory, root.initObj().memory);
 		root.loadFiles({'/same.txt': new TextEncoder().encode('root')});
 		isolated.loadFiles({'/same.txt': new TextEncoder().encode('isolated')});
+	} finally {
+		if (previousIsolation === undefined) delete globalThis.crossOriginIsolated;
+		else globalThis.crossOriginIsolated = previousIsolation;
+	}
+});
+
+test('synchronous startup and rebinding use the supplied compiled module', async () => {
+	const previousIsolation = globalThis.crossOriginIsolated;
+	globalThis.crossOriginIsolated = true;
+
+	try {
+		const bytes = await readFile(new URL('../wasi.wasm', import.meta.url));
+		const module = await WebAssembly.compile(bytes);
+		const root = startWasiSync({
+			module,
+			seedString: 'test',
+			memorySpec: {initial: 8, maximum: 32, shared: true},
+		});
+		const rebound = root.copyForRebindingSync();
+		const isolated = root.copyForIsolatedRebindingSync();
+
+		assert.equal(rebound.initObj().memory, root.initObj().memory);
+		assert.notEqual(isolated.initObj().memory, root.initObj().memory);
+		root.loadFiles({'/root.txt': new TextEncoder().encode('root')});
+		isolated.loadFiles({'/isolated.txt': new TextEncoder().encode('isolated')});
 	} finally {
 		if (previousIsolation === undefined) delete globalThis.crossOriginIsolated;
 		else globalThis.crossOriginIsolated = previousIsolation;
