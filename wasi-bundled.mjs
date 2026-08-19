@@ -22,6 +22,12 @@ function vfsCapacityError(path, byteLength, maximumPages, cause) {
 		: "available WASI memory";
 	let error = new RangeError(
 		`WASI VFS could not load ${path} (${byteLength} bytes) within the ${limit}`);
+	error.code = "memory-unavailable";
+	error.stage = "resource memory";
+	error.limitBytes = Number.isInteger(maximumPages)
+		? maximumPages*wasmPageBytes : undefined;
+	error.requiredBytes = byteLength;
+	error.retryable = true;
 	if (cause) error.cause = cause;
 	return error;
 }
@@ -211,15 +217,17 @@ class Wasi {
 		return new Wasi(this.#config, this.#memory, true).ready;
 	}
 
-	async copyForIsolatedRebinding() {
+	async copyForIsolatedRebinding(memorySpec) {
 		let config = Object.assign({}, this.#config, {initializeMemory: true});
 		delete config.memory;
+		if (memorySpec) config.memorySpec = memorySpec;
 		return new Wasi(config).ready;
 	}
 
-	copyForIsolatedRebindingSync() {
+	copyForIsolatedRebindingSync(memorySpec) {
 		let config = Object.assign({}, this.#config, {initializeMemory: true});
 		delete config.memory;
+		if (memorySpec) config.memorySpec = memorySpec;
 		return new Wasi(config, undefined, true).ready;
 	}
 }
