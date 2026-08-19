@@ -51,12 +51,26 @@ The actual WASI data (e.g. VFS contents) will only be shared if the page is cros
 
 ## Development
 
-The C++ code is in `dev/`.  Assuming `WASI_SDK` points to a [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) release:
+The C++ code is in `dev/`. Assuming `WASI_SDK` points to
+[WASI SDK 33.0](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-33):
 
 ```sh
-cmake . -B cmake-build -DCMAKE_TOOLCHAIN_FILE=$(WASI_SDK)/share/cmake/wasi-sdk-pthread.cmake  -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B cmake-build \
+  -DCMAKE_TOOLCHAIN_FILE="$WASI_SDK/share/cmake/wasi-sdk-pthread.cmake" \
+  -DCMAKE_BUILD_TYPE=Release
 # outputs ../wasi.wasm
 cmake --build cmake-build --target wasi --config Release
 ```
 
 To update the bundled version, run `node make-bundled.cjs` from the `dev` directory.
+
+At source commit `4b9141f`, a clean WASI SDK 33.0/Clang 22.1.0 Release build
+produces:
+
+```text
+SHA-256  b5273113ce6f0b3a80cc21a1bd229249fe3e20752c1f8c707b8cbecd499f4c03
+```
+
+Two clean builds were byte-identical. Regenerate `wasi-bundled.mjs` after
+rebuilding, then run the direct and bundled loader tests. Record a new hash
+when source, compiler, linker, or build flags change.
