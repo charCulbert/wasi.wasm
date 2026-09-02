@@ -77,6 +77,9 @@ class Wasi {
 	#memory;
 	#otherModuleMemory;
 	#api;
+	#hostBroker;
+	#hostFds = new Map();
+	#hostImportsBound = false;
 	
 	importObj = {};
 
@@ -105,6 +108,20 @@ class Wasi {
 			},
 			env: {
 				memory: this.#memory,
+				hostFileRead: (fileId, offset, ptr, size) => {
+					let total = 0;
+					while (total < size) {
+						let count = this.#brokerRequest(2, fileId,
+							Number(offset) + total,
+							Math.min(size - total, this.#hostBroker?.data.byteLength || 0));
+						if (count < 0) return total || -1;
+						new Uint8Array(this.#memory.buffer, ptr + total, count)
+							.set(this.#hostBroker.data.subarray(0, count));
+						total += count;
+						if (!count) break;
+					}
+					return total;
+				},
 				memcpyToOther32: (otherP, wasiP, size) => {
 					let otherA = new Uint8Array(this.#otherModuleMemory.buffer).subarray(otherP, otherP + size);
 					let wasiA = new Uint8Array(this.#memory.buffer).subarray(wasiP, wasiP + size);
@@ -154,18 +171,52 @@ class Wasi {
 		};
 		// Yes, we recursively pass its own WASI implementation back in, indirectly - it should ever actually *use* these though
 		let setWasiInstance = fillWasiFromModuleExports(config.module, wasiImplImports);
+		if (config.hostFiles?.length && config.hostBroker) {
+			this.#hostBroker = {
+				control: new Int32Array(config.hostBroker.control),
+				data: new Uint8Array(config.hostBroker.data),
+			};
+		}
 
 		let finish = instance => {
 			if (needsInit) instance.exports._initialize();
 			setWasiInstance(instance);
 			fillWasiFromInstance(instance, this.importObj);
 			this.#api = instance.exports;
+			if (config.hostFiles?.length) this.loadHostFiles(config.hostFiles);
 			return this;
 		};
 		this.ready = synchronous
 			? finish(new WebAssembly.Instance(this.#config.module, wasiImplImports))
 			: (async _ => finish(
 				await WebAssembly.instantiate(this.#config.module, wasiImplImports)))();
+	}
+
+	#brokerRequest(operation, fileId, offset = 0, size = 0) {
+		if (!this.#hostBroker) return -1;
+		let control = this.#hostBroker.control;
+		while (true) {
+			let state = Atomics.load(control, 0);
+			if (state === 0) break;
+			Atomics.wait(control, 0, state);
+		}
+		Atomics.store(control, 1, operation);
+		Atomics.store(control, 2, fileId);
+		Atomics.store(control, 3, offset >>> 0);
+		Atomics.store(control, 4, Math.floor(offset / 0x1_0000_0000));
+		Atomics.store(control, 5, size);
+		Atomics.store(control, 0, 1);
+		Atomics.notify(control, 0);
+		if (Atomics.wait(control, 0, 1, 30000) === "timed-out") return -1;
+		let result = Atomics.load(control, 6);
+		if (result < 0) {
+			let length = Atomics.load(control, 5);
+			console.error("WCLAP OPFS request failed:",
+				new TextDecoder().decode(this.#hostBroker.data.subarray(0, length)));
+		}
+		Atomics.store(control, 0, 0);
+		Atomics.notify(control, 0);
+		return result;
 	}
 	
 	initObj() {
@@ -177,6 +228,80 @@ class Wasi {
 	
 	bindToOtherMemory(memory) {
 		this.#otherModuleMemory = memory;
+		if (this.#hostImportsBound || !this.#config.hostFiles?.length) return;
+		this.#hostImportsBound = true;
+		let wasi = this.importObj.wasi_snapshot_preview1;
+		let pathOpen = wasi.path_open;
+		let fdRead = wasi.fd_read;
+		let fdSeek = wasi.fd_seek;
+		let fdClose = wasi.fd_close;
+		let findHostFile = path => {
+			path = "/" + path.replace(/^\/+/, "");
+			let resourceOffset = path.indexOf("/resources/");
+			let resourcePath = resourceOffset < 0 ? null : path.slice(resourceOffset);
+			return this.#config.hostFiles.find(file => file.path === path
+				|| (resourcePath && file.path.endsWith(resourcePath)));
+		};
+		wasi.path_open = (...args) => {
+			let pathBytes = Uint8Array.from(
+				new Uint8Array(memory.buffer, args[2], args[3]));
+			let result = pathOpen(...args);
+			if (result !== 0) return result;
+			let file = findHostFile(new TextDecoder().decode(pathBytes));
+			if (file) {
+				let fd = new DataView(memory.buffer).getUint32(args[8], true);
+				if (this.#brokerRequest(1, file.id) < 0) {
+					fdClose(fd);
+					return 8;
+				}
+				this.#hostFds.set(fd, {file, position: 0});
+			}
+			return result;
+		};
+		wasi.fd_read = (fd, iovecs, iovecCount, bytesRead) => {
+			let open = this.#hostFds.get(fd);
+			if (!open) return fdRead(fd, iovecs, iovecCount, bytesRead);
+			let view = new DataView(memory.buffer);
+			let total = 0;
+			for (let index = 0; index < iovecCount; ++index) {
+				let iovec = iovecs + index * 8;
+				let ptr = view.getUint32(iovec, true);
+				let size = view.getUint32(iovec + 4, true);
+				let copied = 0;
+				while (copied < size) {
+					let requested = Math.min(
+						size - copied, this.#hostBroker.data.byteLength);
+					let count = this.#brokerRequest(
+						2, open.file.id, open.position, requested);
+					if (count < 0) return 8;
+					new Uint8Array(memory.buffer, ptr + copied, count)
+						.set(this.#hostBroker.data.subarray(0, count));
+					open.position += count;
+					copied += count;
+					total += count;
+					if (count < requested) break;
+				}
+				if (copied < size) break;
+			}
+			view.setUint32(bytesRead, total, true);
+			return 0;
+		};
+		wasi.fd_seek = (fd, offset, whence, newOffset) => {
+			let open = this.#hostFds.get(fd);
+			if (!open) return fdSeek(fd, offset, whence, newOffset);
+			let base = whence === 0 ? 0 : whence === 1 ? open.position : open.file.size;
+			let position = base + Number(offset);
+			if (!Number.isSafeInteger(position) || position < 0) return 28;
+			open.position = position;
+			new DataView(memory.buffer).setBigUint64(newOffset, BigInt(position), true);
+			return 0;
+		};
+		wasi.fd_close = fd => {
+			let open = this.#hostFds.get(fd);
+			if (open) this.#brokerRequest(3, open.file.id);
+			this.#hostFds.delete(fd);
+			return fdClose(fd);
+		};
 	}
 	
 	loadFiles(fileMap) {
@@ -207,25 +332,41 @@ class Wasi {
 			}
 		}
 	}
+
+	loadHostFiles(files) {
+		this.#config.hostFiles = files;
+		for (let file of files) {
+			let key = file.path;
+			let ptr = this.#api.vfs_setPath(key.length);
+			let bytes = new Uint8Array(this.#memory.buffer, ptr, key.length);
+			for (let index = 0; index < key.length; ++index)
+				bytes[index] = key.charCodeAt(index);
+			if (!this.#api.vfs_createHostFile(BigInt(file.size), file.id))
+				throw Error(`Invalid host file path: ${key}`);
+		}
+	}
 	
 	// Makes another instance, using the same memory (even if it's on the same thread)
-	async copyForRebinding() {
-		return new Wasi(this.#config, this.#memory).ready;
+	async copyForRebinding(overrides = {}) {
+		return new Wasi(Object.assign({}, this.#config, overrides), this.#memory).ready;
 	}
 
-	copyForRebindingSync() {
-		return new Wasi(this.#config, this.#memory, true).ready;
+	copyForRebindingSync(overrides = {}) {
+		return new Wasi(
+			Object.assign({}, this.#config, overrides), this.#memory, true).ready;
 	}
 
-	async copyForIsolatedRebinding(memorySpec) {
-		let config = Object.assign({}, this.#config, {initializeMemory: true});
+	async copyForIsolatedRebinding(memorySpec, overrides = {}) {
+		let config = Object.assign(
+			{}, this.#config, overrides, {initializeMemory: true});
 		delete config.memory;
 		if (memorySpec) config.memorySpec = memorySpec;
 		return new Wasi(config).ready;
 	}
 
-	copyForIsolatedRebindingSync(memorySpec) {
-		let config = Object.assign({}, this.#config, {initializeMemory: true});
+	copyForIsolatedRebindingSync(memorySpec, overrides = {}) {
+		let config = Object.assign(
+			{}, this.#config, overrides, {initializeMemory: true});
 		delete config.memory;
 		if (memorySpec) config.memorySpec = memorySpec;
 		return new Wasi(config, undefined, true).ready;

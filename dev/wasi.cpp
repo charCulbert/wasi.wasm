@@ -25,6 +25,8 @@ __attribute__((import_module("env"), import_name("getClockMs")))
 extern double getClockMs(uint32_t clockId);
 __attribute__((import_module("env"), import_name("getClockResNs")))
 extern uint32_t getClockResNs(uint32_t clockId);
+__attribute__((import_module("env"), import_name("hostFileRead")))
+extern int32_t hostFileRead(uint32_t fileId, uint64_t offset, void *dest, uint32_t count);
 
 // Pointer to remote memory
 template<class T>
@@ -135,6 +137,7 @@ struct VfsNode {
 	bool isDir = true;
 	std::string name;
 	std::vector<char> fileContents;
+	uint32_t hostFileId = UINT32_MAX;
 	std::vector<std::unique_ptr<VfsNode>> dirContents;
 	
 	VfsNode(const std::string &name="") : name(name) {}
@@ -158,12 +161,18 @@ struct VfsNode {
 
 	result_t setSize(size_t size) {
 		if (isDir) return EISDIR;
+		if (hostFileId != UINT32_MAX) return ENOTCAPABLE;
 		fileContents.resize(size);
 		return 0;
 	}
 
+	size_t size() const {
+		return hostFileId == UINT32_MAX ? fileContents.size() : fstat.size;
+	}
+
 	filestat & stat() {
 		fstat.filetype = (isDir ? 4 : 3);
+		if (!isDir && hostFileId == UINT32_MAX) fstat.size = fileContents.size();
 		return fstat;
 	}
 private:
@@ -233,9 +242,22 @@ extern "C" {
 		if (pendingPath[0] != '/') return nullptr;
 		auto node = vfsGet(pendingPath.substr(1), true);
 		node->isDir = false;
+		node->hostFileId = UINT32_MAX;
 		node->dirContents.clear();
 		node->fileContents.resize(size);
 		return (size > 0) ? node->fileContents.data() : &dummyChar; // The JS will fill this with the file data
+	}
+	__attribute__((export_name("vfs_createHostFile")))
+	bool vfs_createHostFile(uint64_t size, uint32_t fileId) {
+		std::lock_guard<std::recursive_mutex> lock{vfsMutex};
+		if (pendingPath.empty() || pendingPath[0] != '/') return false;
+		auto node = vfsGet(pendingPath.substr(1), true);
+		node->isDir = false;
+		node->dirContents.clear();
+		node->fileContents.clear();
+		node->hostFileId = fileId;
+		node->stat().size = size;
+		return true;
 	}
 }
 
@@ -423,10 +445,16 @@ extern "C" {
 
 		uint32_t total = 0;
 		forEachIoVecFill(ioBufferList, ioBufferCount, [&](char *bytes, size_t length){
-			if (handle.position + length > handle->fileContents.size()) {
-				length = handle->fileContents.size() - handle.position;
+			if (handle.position >= handle->size()) length = 0;
+			else if (handle.position + length > handle->size()) {
+				length = handle->size() - handle.position;
 			}
-			std::memcpy(bytes, handle->fileContents.data() + handle.position, length);
+			if (handle->hostFileId != UINT32_MAX) {
+				auto read = hostFileRead(handle->hostFileId, handle.position, bytes, length);
+				length = read < 0 ? 0 : size_t(read);
+			} else if (length) {
+				std::memcpy(bytes, handle->fileContents.data() + handle.position, length);
+			}
 			handle.position += length;
 			total += length;
 		});
@@ -453,12 +481,12 @@ extern "C" {
 		if (whence == 1) {
 			handle.position += delta;
 		} else if (whence == 2) {
-			handle.position = int64_t(handle->fileContents.size()) + delta;
+			handle.position = int64_t(handle->size()) + delta;
 		} else {
 			handle.position = delta;
 		}
-		if (handle.position > handle->fileContents.size()) {
-			handle.position = handle->fileContents.size();
+		if (handle.position > handle->size()) {
+			handle.position = handle->size();
 		}
 		newOffset.set(handle.position);
 		return 0;
